@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>PID Tuner — Line Follower</title>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@300;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg:       #0a0c0f;
+    --panel:    #10141a;
+    --border:   #1e2a38;
+    --accent:   #00e5ff;
+    --accent2:  #ff6b35;
+    --green:    #39ff14;
+    --red:      #ff3b3b;
+    --text:     #c8d8e8;
+    --dim:      #4a5a6a;
+    --glow:     0 0 12px rgba(0,229,255,0.4);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Rajdhani', sans-serif;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+  }
+
+  /* Scanline overlay */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.08) 2px, rgba(0,0,0,0.08) 4px);
+    pointer-events: none;
+    z-index: 999;
+  }
+
+  /* ── HEADER ── */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+    position: sticky; top: 0; z-index: 10;
+  }
+
+  .logo {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 1.1rem;
+    color: var(--accent);
+    letter-spacing: 2px;
+    text-shadow: var(--glow);
+  }
+  .logo span { color: var(--accent2); }
+
+  #statusDot {
+    width: 11px; height: 11px;
+    border-radius: 50%;
+    background: var(--red);
+    box-shadow: 0 0 8px var(--red);
+    transition: all 0.4s;
+    flex-shrink: 0;
+  }
+  #statusDot.connected { background: var(--green); box-shadow: 0 0 10px var(--green); }
+
+  #statusLabel {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.7rem;
+    color: var(--dim);
+    margin-left: 7px;
+    letter-spacing: 1px;
+  }
+
+  .status-wrap { display: flex; align-items: center; gap: 4px; }
+
+  /* ── CONNECT BTN ── */
+  #connectBtn {
+    background: transparent;
+    border: 1.5px solid var(--accent);
+    color: var(--accent);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.75rem;
+    letter-spacing: 2px;
+    padding: 7px 14px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-transform: uppercase;
+  }
+  #connectBtn:hover, #connectBtn:active {
+    background: var(--accent);
+    color: var(--bg);
+    box-shadow: var(--glow);
+  }
+  #connectBtn.connected {
+    border-color: var(--red);
+    color: var(--red);
+  }
+  #connectBtn.connected:hover { background: var(--red); color: var(--bg); }
+
+  /* ── MAIN CONTENT ── */
+  main { flex: 1; padding: 16px 14px 100px; display: flex; flex-direction: column; gap: 14px; }
+
+  /* ── SECTION LABELS ── */
+  .section-label {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.65rem;
+    letter-spacing: 3px;
+    color: var(--dim);
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+
+  /* ── PID CARD ── */
+  .pid-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    position: relative;
+    overflow: hidden;
+  }
+  .pid-card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, var(--accent), var(--accent2));
+  }
+
+  /* ── SLIDER ROW ── */
+  .slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 18px;
+  }
+  .slider-row:last-child { margin-bottom: 0; }
+
+  .slider-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+
+  .param-name {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 1rem;
+    color: var(--accent);
+    text-shadow: var(--glow);
+    letter-spacing: 1px;
+  }
+
+  .param-value {
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 1.3rem;
+    color: #fff;
+    min-width: 60px;
+    text-align: right;
+  }
+
+  input[type=range] {
+    -webkit-appearance: none;
+    width: 100%;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--border);
+    outline: none;
+    cursor: pointer;
+    margin: 6px 0 4px;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 10px rgba(0,229,255,0.6);
+    cursor: pointer;
+    transition: transform 0.1s;
+  }
+  input[type=range]:active::-webkit-slider-thumb { transform: scale(1.2); }
+
+  .slider-row.kd input[type=range]::-webkit-slider-thumb { background: var(--accent2); box-shadow: 0 0 10px rgba(255,107,53,0.6); }
+  .slider-row.kd .param-name { color: var(--accent2); text-shadow: 0 0 12px rgba(255,107,53,0.4); }
+
+  .slider-row.ki input[type=range]::-webkit-slider-thumb { background: #bf7fff; box-shadow: 0 0 10px rgba(191,127,255,0.6); }
+  .slider-row.ki .param-name { color: #bf7fff; text-shadow: 0 0 12px rgba(191,127,255,0.4); }
+
+  .slider-row.bs input[type=range]::-webkit-slider-thumb { background: var(--green); box-shadow: 0 0 10px rgba(57,255,20,0.6); }
+  .slider-row.bs .param-name { color: var(--green); text-shadow: 0 0 12px rgba(57,255,20,0.4); }
+
+  .range-labels {
+    display: flex;
+    justify-content: space-between;
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.6rem;
+    color: var(--dim);
+  }
+
+  /* Fine adjust buttons */
+  .fine-adjust {
+    display: flex;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .fine-btn {
+    flex: 1;
+    background: var(--border);
+    border: 1px solid #2a3a4a;
+    color: var(--text);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.75rem;
+    padding: 7px 0;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: all 0.15s;
+    letter-spacing: 1px;
+  }
+  .fine-btn:active { transform: scale(0.95); background: var(--accent); color: var(--bg); }
+
+  /* ── SEND BUTTON ── */
+  .send-btn {
+    width: 100%;
+    padding: 13px;
+    background: transparent;
+    border: 1.5px solid var(--accent);
+    color: var(--accent);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.85rem;
+    letter-spacing: 3px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-transform: uppercase;
+    margin-top: 6px;
+  }
+  .send-btn:active { background: var(--accent); color: var(--bg); transform: scale(0.98); }
+  .send-btn.accent2 { border-color: var(--accent2); color: var(--accent2); }
+  .send-btn.accent2:active { background: var(--accent2); }
+
+  /* ── ACTION BUTTONS ── */
+  .action-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  /* ── TERMINAL ── */
+  .terminal {
+    background: #050708;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.72rem;
+    color: var(--green);
+    height: 160px;
+    overflow-y: auto;
+    line-height: 1.6;
+    position: relative;
+  }
+  .terminal::before {
+    content: 'SERIAL MONITOR';
+    position: absolute;
+    top: 8px; right: 10px;
+    font-size: 0.55rem;
+    letter-spacing: 2px;
+    color: var(--dim);
+  }
+  .terminal .ts { color: var(--dim); }
+  .terminal .tx { color: var(--accent); }
+  .terminal .rx { color: var(--green); }
+  .terminal .err { color: var(--red); }
+  .terminal .sys { color: #ffd700; }
+
+  /* ── PRESET PILLS ── */
+  .presets {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .preset-pill {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.68rem;
+    padding: 7px 12px;
+    border-radius: 20px;
+    cursor: pointer;
+    letter-spacing: 1px;
+    transition: all 0.2s;
+    white-space: nowrap;
+  }
+  .preset-pill:active, .preset-pill.active {
+    background: var(--accent);
+    color: var(--bg);
+    border-color: var(--accent);
+    box-shadow: var(--glow);
+  }
+
+  /* ── BOTTOM SAFE AREA ── */
+  .bottom-safe { height: env(safe-area-inset-bottom, 16px); }
+
+  /* Pulse animation for status */
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+  .connecting { animation: pulse 0.8s infinite; }
+
+  /* ── TOAST ── */
+  #toast {
+    position: fixed;
+    bottom: 24px; left: 50%;
+    transform: translateX(-50%) translateY(80px);
+    background: var(--panel);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.75rem;
+    padding: 10px 20px;
+    border-radius: 25px;
+    box-shadow: var(--glow);
+    transition: transform 0.3s ease;
+    z-index: 100;
+    letter-spacing: 1px;
+    white-space: nowrap;
+  }
+  #toast.show { transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+
+<!-- HEADER -->
+<header>
+  <div class="logo">PID<span>TUNER</span></div>
+  <div class="status-wrap">
+    <div id="statusDot"></div>
+    <span id="statusLabel">OFFLINE</span>
+  </div>
+  <button id="connectBtn" onclick="toggleConnect()">CONNECT</button>
+</header>
+
+<main>
+
+  <!-- PRESETS -->
+  <div>
+    <div class="section-label">// Quick Presets</div>
+    <div class="presets">
+      <button class="preset-pill" onclick="applyPreset('slow')">🐢 Slow</button>
+      <button class="preset-pill" onclick="applyPreset('medium')">⚡ Medium</button>
+      <button class="preset-pill" onclick="applyPreset('fast')">🚀 Fast</button>
+      <button class="preset-pill" onclick="applyPreset('sharp')">🔀 Sharp Turn</button>
+    </div>
+  </div>
+
+  <!-- PID SLIDERS -->
+  <div class="pid-card">
+    <div class="section-label">// PID Parameters</div>
+
+    <!-- KP -->
+    <div class="slider-row kp">
+      <div class="slider-header">
+        <span class="param-name">Kp</span>
+        <span class="param-value" id="kpVal">28.0</span>
+      </div>
+      <input type="range" id="kpSlider" min="0" max="100" step="0.5" value="28"
+             oninput="updateSlider('kp')">
+      <div class="range-labels"><span>0</span><span>50</span><span>100</span></div>
+      <div class="fine-adjust">
+        <button class="fine-btn" onclick="nudge('kp',-5)">-5</button>
+        <button class="fine-btn" onclick="nudge('kp',-1)">-1</button>
+        <button class="fine-btn" onclick="nudge('kp',-0.5)">-0.5</button>
+        <button class="fine-btn" onclick="nudge('kp',+0.5)">+0.5</button>
+        <button class="fine-btn" onclick="nudge('kp',+1)">+1</button>
+        <button class="fine-btn" onclick="nudge('kp',+5)">+5</button>
+      </div>
+    </div>
+
+    <!-- KI -->
+    <div class="slider-row ki">
+      <div class="slider-header">
+        <span class="param-name">Ki</span>
+        <span class="param-value" id="kiVal">0.0</span>
+      </div>
+      <input type="range" id="kiSlider" min="0" max="5" step="0.01" value="0"
+             oninput="updateSlider('ki')">
+      <div class="range-labels"><span>0</span><span>2.5</span><span>5</span></div>
+      <div class="fine-adjust">
+        <button class="fine-btn" onclick="nudge('ki',-0.1)">-0.1</button>
+        <button class="fine-btn" onclick="nudge('ki',-0.01)">-0.01</button>
+        <button class="fine-btn" onclick="nudge('ki',+0.01)">+0.01</button>
+        <button class="fine-btn" onclick="nudge('ki',+0.1)">+0.1</button>
+      </div>
+    </div>
+
+    <!-- KD -->
+    <div class="slider-row kd">
+      <div class="slider-header">
+        <span class="param-name">Kd</span>
+        <span class="param-value" id="kdVal">18.0</span>
+      </div>
+      <input type="range" id="kdSlider" min="0" max="100" step="0.5" value="18"
+             oninput="updateSlider('kd')">
+      <div class="range-labels"><span>0</span><span>50</span><span>100</span></div>
+      <div class="fine-adjust">
+        <button class="fine-btn" onclick="nudge('kd',-5)">-5</button>
+        <button class="fine-btn" onclick="nudge('kd',-1)">-1</button>
+        <button class="fine-btn" onclick="nudge('kd',-0.5)">-0.5</button>
+        <button class="fine-btn" onclick="nudge('kd',+0.5)">+0.5</button>
+        <button class="fine-btn" onclick="nudge('kd',+1)">+1</button>
+        <button class="fine-btn" onclick="nudge('kd',+5)">+5</button>
+      </div>
+    </div>
+
+    <!-- BASE SPEED -->
+    <div class="slider-row bs">
+      <div class="slider-header">
+        <span class="param-name">Base Speed</span>
+        <span class="param-value" id="bsVal">140</span>
+      </div>
+      <input type="range" id="bsSlider" min="50" max="255" step="1" value="140"
+             oninput="updateSlider('bs')">
+      <div class="range-labels"><span>50</span><span>150</span><span>255</span></div>
+      <div class="fine-adjust">
+        <button class="fine-btn" onclick="nudge('bs',-20)">-20</button>
+        <button class="fine-btn" onclick="nudge('bs',-5)">-5</button>
+        <button class="fine-btn" onclick="nudge('bs',+5)">+5</button>
+        <button class="fine-btn" onclick="nudge('bs',+20)">+20</button>
+      </div>
+    </div>
+
+    <button class="send-btn" onclick="sendAll()">⬆ SEND ALL VALUES</button>
+  </div>
+
+  <!-- ACTIONS -->
+  <div>
+    <div class="section-label">// Commands</div>
+    <div class="action-row">
+      <button class="send-btn" onclick="sendCmd('GET')">📥 GET VALUES</button>
+      <button class="send-btn accent2" onclick="sendCmd('HELP')">📋 HELP</button>
+    </div>
+  </div>
+
+  <!-- TERMINAL -->
+  <div>
+    <div class="section-label">// Serial Monitor</div>
+    <div class="terminal" id="terminal">
+      <span class="sys">▶ PID TUNER READY. CONNECT TO ESP32...</span><br>
+    </div>
+  </div>
+
+</main>
+
+<div id="toast"></div>
+
+<script>
+// ── STATE ──
+let btDevice = null, btChar = null;
+let connected = false;
+
+const params = {
+  kp: { slider: 'kpSlider', val: 'kpVal', min: 0, max: 100, decimals: 1, cmd: 'KP' },
+  ki: { slider: 'kiSlider', val: 'kiVal', min: 0, max: 5,   decimals: 2, cmd: 'KI' },
+  kd: { slider: 'kdSlider', val: 'kdVal', min: 0, max: 100, decimals: 1, cmd: 'KD' },
+  bs: { slider: 'bsSlider', val: 'bsVal', min: 50, max: 255, decimals: 0, cmd: 'BS' }
+};
+
+const presets = {
+  slow:   { kp: 15, ki: 0, kd: 10, bs: 100 },
+  medium: { kp: 28, ki: 0, kd: 18, bs: 140 },
+  fast:   { kp: 40, ki: 0, kd: 25, bs: 190 },
+  sharp:  { kp: 50, ki: 0.05, kd: 30, bs: 130 }
+};
+
+// ── BLUETOOTH ──
+const BT_SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
+const BT_CHAR    = '0000ffe1-0000-1000-8000-00805f9b34fb';
+
+async function toggleConnect() {
+  if (connected) { disconnect(); return; }
+
+  if (!navigator.bluetooth) {
+    toast('Web Bluetooth not supported. Use Chrome on Android.');
+    logTerminal('err', 'Web Bluetooth API not available in this browser.');
+    return;
+  }
+
+  try {
+    setStatus('connecting');
+    logTerminal('sys', 'Scanning for Bluetooth devices...');
+
+    btDevice = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'LineFollower_PID' }],
+      optionalServices: [BT_SERVICE]
+    });
+
+    btDevice.addEventListener('gattserverdisconnected', onDisconnected);
+    const server  = await btDevice.gatt.connect();
+    const service = await server.getPrimaryService(BT_SERVICE);
+    btChar        = await service.getCharacteristic(BT_CHAR);
+
+    // Listen for notifications
+    await btChar.startNotifications();
+    btChar.addEventListener('characteristicvaluechanged', onReceive);
+
+    setStatus('connected');
+    logTerminal('sys', `Connected to: ${btDevice.name}`);
+    toast('Connected!');
+    sendCmd('GET');
+
+  } catch (err) {
+    setStatus('disconnected');
+    logTerminal('err', `Connection failed: ${err.message}`);
+    toast('Connection failed');
+  }
+}
+
+function disconnect() {
+  if (btDevice && btDevice.gatt.connected) btDevice.gatt.disconnect();
+}
+
+function onDisconnected() {
+  setStatus('disconnected');
+  logTerminal('sys', 'Device disconnected.');
+  toast('Disconnected');
+  btChar = null;
+}
+
+function onReceive(event) {
+  const decoder = new TextDecoder();
+  const msg = decoder.decode(event.target.value).trim();
+  if (msg) logTerminal('rx', msg);
+}
+
+async function sendCmd(cmd) {
+  if (!btChar) { toast('Not connected!'); return; }
+  try {
+    const encoder = new TextEncoder();
+    await btChar.writeValue(encoder.encode(cmd + '\n'));
+    logTerminal('tx', cmd);
+  } catch (e) {
+    logTerminal('err', `Send failed: ${e.message}`);
+  }
+}
+
+async function sendAll() {
+  const kp = parseFloat(document.getElementById('kpSlider').value).toFixed(1);
+  const ki = parseFloat(document.getElementById('kiSlider').value).toFixed(2);
+  const kd = parseFloat(document.getElementById('kdSlider').value).toFixed(1);
+  const bs = parseInt(document.getElementById('bsSlider').value);
+
+  await sendCmd(`KP:${kp}`);
+  await delay(120);
+  await sendCmd(`KI:${ki}`);
+  await delay(120);
+  await sendCmd(`KD:${kd}`);
+  await delay(120);
+  await sendCmd(`BS:${bs}`);
+  toast('All values sent!');
+}
+
+// ── SLIDERS ──
+function updateSlider(key) {
+  const p   = params[key];
+  const val = parseFloat(document.getElementById(p.slider).value);
+  document.getElementById(p.val).textContent = val.toFixed(p.decimals);
+}
+
+function nudge(key, delta) {
+  const p   = params[key];
+  const el  = document.getElementById(p.slider);
+  let val   = parseFloat(el.value) + delta;
+  val = Math.max(p.min, Math.min(p.max, val));
+  el.value = val;
+  document.getElementById(p.val).textContent = val.toFixed(p.decimals);
+}
+
+function applyPreset(name) {
+  const preset = presets[name];
+  document.querySelectorAll('.preset-pill').forEach(el => el.classList.remove('active'));
+  event.target.classList.add('active');
+
+  document.getElementById('kpSlider').value = preset.kp;
+  document.getElementById('kiSlider').value = preset.ki;
+  document.getElementById('kdSlider').value = preset.kd;
+  document.getElementById('bsSlider').value = preset.bs;
+
+  updateSlider('kp'); updateSlider('ki');
+  updateSlider('kd'); updateSlider('bs');
+
+  toast(`Preset: ${name.toUpperCase()} applied`);
+}
+
+// ── STATUS ──
+function setStatus(state) {
+  const dot   = document.getElementById('statusDot');
+  const label = document.getElementById('statusLabel');
+  const btn   = document.getElementById('connectBtn');
+
+  dot.classList.remove('connected', 'connecting');
+
+  if (state === 'connected') {
+    dot.classList.add('connected');
+    label.textContent = 'ONLINE';
+    btn.textContent   = 'DISCONNECT';
+    btn.classList.add('connected');
+    connected = true;
+  } else if (state === 'connecting') {
+    dot.classList.add('connecting');
+    label.textContent = 'SCANNING';
+    btn.textContent   = '...';
+    connected = false;
+  } else {
+    label.textContent = 'OFFLINE';
+    btn.textContent   = 'CONNECT';
+    btn.classList.remove('connected');
+    connected = false;
+  }
+}
+
+// ── TERMINAL ──
+function logTerminal(type, msg) {
+  const t   = document.getElementById('terminal');
+  const now = new Date();
+  const ts  = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
+
+  const prefix = type === 'tx' ? '▲ TX' : type === 'rx' ? '▼ RX' : type === 'err' ? '✖ ERR' : '● SYS';
+  t.innerHTML += `<span class="ts">[${ts}]</span> <span class="${type}">${prefix}</span> ${escHtml(msg)}<br>`;
+  t.scrollTop = t.scrollHeight;
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ── TOAST ──
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
+</script>
+</body>
+</html>
