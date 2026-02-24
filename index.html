@@ -452,7 +452,9 @@
   <div>
     <div class="section-label">// Serial Monitor</div>
     <div class="terminal" id="terminal">
-      <span class="sys">▶ PID TUNER READY. CONNECT TO ESP32...</span><br>
+      <span class="sys">▶ PID TUNER v2 — BLE MODE</span><br>
+      <span class="sys">▶ Chrome on Android + ESP32 BLE firmware required</span><br>
+      <span class="sys">▶ Tap CONNECT to scan for "LineFollower_PID"...</span><br>
     </div>
   </div>
 
@@ -479,62 +481,85 @@ const presets = {
   sharp:  { kp: 50, ki: 0.05, kd: 30, bs: 130 }
 };
 
-// ── BLUETOOTH ──
-const BT_SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
-const BT_CHAR    = '0000ffe1-0000-1000-8000-00805f9b34fb';
+// ── BLUETOOTH BLE ──
+// These UUIDs MUST match BLE_SERVICE_UUID and BLE_CHAR_UUID in ESP32 code
+const BLE_SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
+const BLE_CHAR    = '0000ffe1-0000-1000-8000-00805f9b34fb';
 
 async function toggleConnect() {
   if (connected) { disconnect(); return; }
 
   if (!navigator.bluetooth) {
-    toast('Web Bluetooth not supported. Use Chrome on Android.');
-    logTerminal('err', 'Web Bluetooth API not available in this browser.');
+    toast('⚠ Use Chrome on Android!');
+    logTerminal('err', 'Web Bluetooth not supported. Open in Chrome on Android.');
     return;
   }
 
   try {
     setStatus('connecting');
-    logTerminal('sys', 'Scanning for Bluetooth devices...');
+    logTerminal('sys', 'Scanning for BLE device "LineFollower_PID"...');
 
-    btDevice = await navigator.bluetooth.requestDevice({
-      filters: [{ name: 'LineFollower_PID' }],
-      optionalServices: [BT_SERVICE]
-    });
+    // Try name filter first; fall back to acceptAllDevices if browser blocks filter
+    let scanOptions;
+    try {
+      scanOptions = {
+        filters: [{ name: 'LineFollower_PID' }],
+        optionalServices: [BLE_SERVICE]
+      };
+    } catch(_) {
+      scanOptions = { acceptAllDevices: true, optionalServices: [BLE_SERVICE] };
+    }
 
+    btDevice = await navigator.bluetooth.requestDevice(scanOptions);
     btDevice.addEventListener('gattserverdisconnected', onDisconnected);
-    const server  = await btDevice.gatt.connect();
-    const service = await server.getPrimaryService(BT_SERVICE);
-    btChar        = await service.getCharacteristic(BT_CHAR);
 
-    // Listen for notifications
+    logTerminal('sys', `Found: ${btDevice.name || btDevice.id} — connecting GATT...`);
+
+    const server  = await btDevice.gatt.connect();
+    logTerminal('sys', 'GATT connected. Getting service...');
+
+    const service = await server.getPrimaryService(BLE_SERVICE);
+    btChar        = await service.getCharacteristic(BLE_CHAR);
+    logTerminal('sys', 'Characteristic found. Enabling notifications...');
+
+    // ── Enable RX notifications from ESP32 ──
     await btChar.startNotifications();
     btChar.addEventListener('characteristicvaluechanged', onReceive);
 
     setStatus('connected');
-    logTerminal('sys', `Connected to: ${btDevice.name}`);
+    logTerminal('sys', `✔ Connected to: ${btDevice.name}`);
     toast('Connected!');
+
+    // Delay then ask ESP32 for current values
+    await delay(400);
     sendCmd('GET');
 
   } catch (err) {
     setStatus('disconnected');
-    logTerminal('err', `Connection failed: ${err.message}`);
+    if (err.name === 'NotFoundError') {
+      logTerminal('err', 'No device selected or not found. Make sure ESP32 is powered & advertising.');
+    } else {
+      logTerminal('err', `Connection failed: ${err.message}`);
+    }
     toast('Connection failed');
   }
 }
 
 function disconnect() {
-  if (btDevice && btDevice.gatt.connected) btDevice.gatt.disconnect();
+  if (btDevice && btDevice.gatt.connected) {
+    btDevice.gatt.disconnect();
+  }
 }
 
 function onDisconnected() {
   setStatus('disconnected');
-  logTerminal('sys', 'Device disconnected.');
+  logTerminal('sys', '⚠ Device disconnected.');
   toast('Disconnected');
   btChar = null;
 }
 
 function onReceive(event) {
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder('utf-8');
   const msg = decoder.decode(event.target.value).trim();
   if (msg) logTerminal('rx', msg);
 }
@@ -542,11 +567,21 @@ function onReceive(event) {
 async function sendCmd(cmd) {
   if (!btChar) { toast('Not connected!'); return; }
   try {
-    const encoder = new TextEncoder();
-    await btChar.writeValue(encoder.encode(cmd + '\n'));
+    const data = new TextEncoder().encode(cmd + '\n');
+
+    // Use writeValueWithoutResponse for BLE WRITE_NR property (faster, no ACK needed)
+    if (btChar.properties.writeWithoutResponse) {
+      await btChar.writeValueWithoutResponse(data);
+    } else {
+      await btChar.writeValue(data);
+    }
     logTerminal('tx', cmd);
   } catch (e) {
     logTerminal('err', `Send failed: ${e.message}`);
+    // If characteristic error, try reconnect hint
+    if (e.name === 'NetworkError') {
+      logTerminal('sys', 'Tip: Reconnect if ESP32 was restarted.');
+    }
   }
 }
 
