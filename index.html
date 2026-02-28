@@ -226,6 +226,40 @@
   }
   .fine-btn:active { transform: scale(0.95); background: var(--accent); color: var(--bg); }
 
+  /* ── RUN BUTTON ── */
+  .run-btn {
+    width: 100%;
+    padding: 18px;
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 1.1rem;
+    letter-spacing: 4px;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-transform: uppercase;
+    border: 2px solid;
+    position: relative;
+    overflow: hidden;
+  }
+  .run-btn.stopped {
+    background: transparent;
+    border-color: var(--green);
+    color: var(--green);
+    box-shadow: 0 0 15px rgba(57,255,20,0.2);
+  }
+  .run-btn.running {
+    background: transparent;
+    border-color: var(--red);
+    color: var(--red);
+    box-shadow: 0 0 15px rgba(255,59,59,0.3);
+    animation: runPulse 1.5s infinite;
+  }
+  .run-btn:active { transform: scale(0.97); }
+  @keyframes runPulse {
+    0%,100% { box-shadow: 0 0 15px rgba(255,59,59,0.3); }
+    50%     { box-shadow: 0 0 30px rgba(255,59,59,0.7); }
+  }
+
   /* ── SEND BUTTON ── */
   .send-btn {
     width: 100%;
@@ -439,6 +473,14 @@
     <button class="send-btn" onclick="sendAll()">⬆ SEND ALL VALUES</button>
   </div>
 
+  <!-- START / STOP -->
+  <div>
+    <div class="section-label">// Robot Control</div>
+    <button id="runBtn" class="run-btn stopped" onclick="toggleRobot()">
+      <span id="runIcon">▶</span> <span id="runLabel">START ROBOT</span>
+    </button>
+  </div>
+
   <!-- ACTIONS -->
   <div>
     <div class="section-label">// Commands</div>
@@ -452,9 +494,9 @@
   <div>
     <div class="section-label">// Serial Monitor</div>
     <div class="terminal" id="terminal">
-      <span class="sys">▶ PID TUNER v2 — BLE MODE</span><br>
-      <span class="sys">▶ Chrome on Android + ESP32 BLE firmware required</span><br>
-      <span class="sys">▶ Tap CONNECT to scan for "LineFollower_PID"...</span><br>
+      <span class="sys">▶ PID TUNER v3 — NimBLE v2 + L298N</span><br>
+      <span class="sys">▶ Chrome on Android + ESP32 NimBLE firmware required</span><br>
+      <span class="sys">▶ Tap CONNECT → select "LineFollower_PID" from list</span><br>
     </div>
   </div>
 
@@ -466,6 +508,39 @@
 // ── STATE ──
 let btDevice = null, btChar = null;
 let connected = false;
+let robotRunning = false;
+
+// ── ROBOT START/STOP ──
+async function toggleRobot() {
+  if (!connected) { toast('Connect first!'); return; }
+  robotRunning = !robotRunning;
+  const btn   = document.getElementById('runBtn');
+  const icon  = document.getElementById('runIcon');
+  const label = document.getElementById('runLabel');
+  if (robotRunning) {
+    btn.classList.replace('stopped', 'running');
+    icon.textContent  = '⏹';
+    label.textContent = 'STOP ROBOT';
+    await sendCmd('START');
+    toast('Robot started!');
+  } else {
+    btn.classList.replace('running', 'stopped');
+    icon.textContent  = '▶';
+    label.textContent = 'START ROBOT';
+    await sendCmd('STOP');
+    toast('Robot stopped!');
+  }
+}
+
+// Reset button state on disconnect
+function resetRunBtn() {
+  robotRunning = false;
+  const btn = document.getElementById('runBtn');
+  btn.classList.remove('running');
+  btn.classList.add('stopped');
+  document.getElementById('runIcon').textContent  = '▶';
+  document.getElementById('runLabel').textContent = 'START ROBOT';
+}
 
 const params = {
   kp: { slider: 'kpSlider', val: 'kpVal', min: 0, max: 100, decimals: 1, cmd: 'KP' },
@@ -482,7 +557,7 @@ const presets = {
 };
 
 // ── BLUETOOTH BLE ──
-// These UUIDs MUST match BLE_SERVICE_UUID and BLE_CHAR_UUID in ESP32 code
+// NimBLE uses short UUIDs — full 128-bit form for Web Bluetooth
 const BLE_SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
 const BLE_CHAR    = '0000ffe1-0000-1000-8000-00805f9b34fb';
 
@@ -492,37 +567,45 @@ async function toggleConnect() {
   if (!navigator.bluetooth) {
     toast('⚠ Use Chrome on Android!');
     logTerminal('err', 'Web Bluetooth not supported. Open in Chrome on Android.');
+    logTerminal('sys', 'Make sure: Chrome browser + Android phone + BT enabled');
     return;
   }
 
   try {
     setStatus('connecting');
-    logTerminal('sys', 'Scanning for BLE device "LineFollower_PID"...');
+    logTerminal('sys', 'Opening device picker — select LineFollower_PID...');
 
-    // Try name filter first; fall back to acceptAllDevices if browser blocks filter
-    let scanOptions;
-    try {
-      scanOptions = {
-        filters: [{ name: 'LineFollower_PID' }],
-        optionalServices: [BLE_SERVICE]
-      };
-    } catch(_) {
-      scanOptions = { acceptAllDevices: true, optionalServices: [BLE_SERVICE] };
+    // acceptAllDevices shows ALL nearby BLE devices in picker
+    btDevice = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [BLE_SERVICE]
+    });
+
+    btDevice.addEventListener('gattserverdisconnected', onDisconnected);
+    logTerminal('sys', `Selected: ${btDevice.name || btDevice.id}`);
+    logTerminal('sys', 'Connecting to GATT server...');
+
+    // Retry GATT connect up to 3 times
+    let server;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        server = await btDevice.gatt.connect();
+        logTerminal('sys', `GATT connected (attempt ${attempt})`);
+        break;
+      } catch (e) {
+        logTerminal('sys', `Attempt ${attempt} failed: ${e.message}`);
+        if (attempt === 3) throw e;
+        await delay(1000);
+      }
     }
 
-    btDevice = await navigator.bluetooth.requestDevice(scanOptions);
-    btDevice.addEventListener('gattserverdisconnected', onDisconnected);
-
-    logTerminal('sys', `Found: ${btDevice.name || btDevice.id} — connecting GATT...`);
-
-    const server  = await btDevice.gatt.connect();
-    logTerminal('sys', 'GATT connected. Getting service...');
-
+    logTerminal('sys', 'Getting BLE service...');
     const service = await server.getPrimaryService(BLE_SERVICE);
-    btChar        = await service.getCharacteristic(BLE_CHAR);
-    logTerminal('sys', 'Characteristic found. Enabling notifications...');
 
-    // ── Enable RX notifications from ESP32 ──
+    logTerminal('sys', 'Getting characteristic...');
+    btChar = await service.getCharacteristic(BLE_CHAR);
+
+    logTerminal('sys', 'Enabling notifications...');
     await btChar.startNotifications();
     btChar.addEventListener('characteristicvaluechanged', onReceive);
 
@@ -530,16 +613,17 @@ async function toggleConnect() {
     logTerminal('sys', `✔ Connected to: ${btDevice.name}`);
     toast('Connected!');
 
-    // Delay then ask ESP32 for current values
-    await delay(400);
+    await delay(500);
     sendCmd('GET');
 
   } catch (err) {
     setStatus('disconnected');
     if (err.name === 'NotFoundError') {
-      logTerminal('err', 'No device selected or not found. Make sure ESP32 is powered & advertising.');
+      logTerminal('err', 'No device selected. Pick LineFollower_PID from the list.');
+    } else if (err.name === 'NetworkError') {
+      logTerminal('err', 'GATT connection failed. Try: restart ESP32 then reconnect.');
     } else {
-      logTerminal('err', `Connection failed: ${err.message}`);
+      logTerminal('err', `Failed: ${err.message}`);
     }
     toast('Connection failed');
   }
@@ -553,6 +637,7 @@ function disconnect() {
 
 function onDisconnected() {
   setStatus('disconnected');
+  resetRunBtn();
   logTerminal('sys', '⚠ Device disconnected.');
   toast('Disconnected');
   btChar = null;
@@ -568,8 +653,7 @@ async function sendCmd(cmd) {
   if (!btChar) { toast('Not connected!'); return; }
   try {
     const data = new TextEncoder().encode(cmd + '\n');
-
-    // Use writeValueWithoutResponse for BLE WRITE_NR property (faster, no ACK needed)
+    // NimBLE supports WRITE_NR — use writeValueWithoutResponse for speed
     if (btChar.properties.writeWithoutResponse) {
       await btChar.writeValueWithoutResponse(data);
     } else {
@@ -578,9 +662,10 @@ async function sendCmd(cmd) {
     logTerminal('tx', cmd);
   } catch (e) {
     logTerminal('err', `Send failed: ${e.message}`);
-    // If characteristic error, try reconnect hint
-    if (e.name === 'NetworkError') {
-      logTerminal('sys', 'Tip: Reconnect if ESP32 was restarted.');
+    if (e.name === 'NetworkError' || e.name === 'InvalidStateError') {
+      logTerminal('sys', '⚠ Connection lost — tap DISCONNECT then reconnect.');
+      setStatus('disconnected');
+      btChar = null;
     }
   }
 }
